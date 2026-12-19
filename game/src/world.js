@@ -161,11 +161,64 @@ export const ACHIEVEMENTS = [
   ['speedster', 'Speedster', 'Exceed 95 m/s airspeed'],
   ['glider', 'Dead-Stick', 'Land with the engine starved of fuel'],
   ['ace-pilot', 'Storm Ace', 'Deliver a leg on Storm Ace difficulty'],
+  ['storm-surfer', 'Storm Surfer', 'Ride through a storm cell and come out the other side'],
+  ['near-miss', 'Close Company', 'Pass within 170 m of another aircraft'],
+  ['contractor', 'Contract Pilot', 'Complete 5 cargo contracts'],
+  ['tycoon', 'Postmark Tycoon', 'Earn 1,000 postmarks in total'],
+  ['upgraded', 'Hangar Rat', 'Buy your first aircraft upgrade'],
+  ['full-hangar', 'Full Hangar', 'Max out every upgrade track'],
+  ['troubleshooter', 'Troubleshooter', 'Handle 3 in-flight emergencies with the checklist (E)'],
+  ['formation', 'Formation Leader', 'Deliver an Airshow flight with your wingmen'],
+  ['ghost-beater', 'Ghost Beater', 'Beat the par ghost in a Time Trial'],
+  ['fragile', 'Handle With Care', 'Deliver fragile cargo with under 5% airframe damage'],
 ];
+
+// Cargo contracts: generated on the office board, paid in postmarks (¤).
+export const CARGO = [
+  ['Vaccine crates', '🧪'], ['Brass instruments', '🎺'], ['Storm lanterns', '🏮'],
+  ['Wedding cake', '🎂'], ['Radio valves', '📻'], ['Fresh oysters', '🦪'],
+  ['Clockwork parts', '⚙️'], ['Aurora film reels', '🎞️'], ['Honey jars', '🍯'],
+  ['Chart folios', '🗺️'], ['Violin strings', '🎻'], ['Lighthouse oil', '🛢️'],
+];
+export const CONTRACT_KINDS = [
+  { id: 'standard', name: 'Standard', payMul: 1, note: 'No fuss, just fly it there' },
+  { id: 'fragile', name: 'FRAGILE', payMul: 1.55, note: 'Bonus if you land with <5% damage' },
+  { id: 'urgent', name: 'URGENT', payMul: 1.45, note: 'Beat the deadline for a time bonus' },
+  { id: 'heavy', name: 'HEAVY', payMul: 1.35, note: 'Sluggish climb, thirstier engine' },
+];
+// Hangar upgrades: 3 levels each, bought with postmarks, applied to the flight model.
+export const UPGRADES = [
+  { id: 'engine', name: 'Supercharged Engine', icon: '🔥', costs: [90, 180, 320],
+    desc: '+12% thrust & top speed per level' },
+  { id: 'wing', name: 'Long-Span Wing', icon: '🪽', costs: [80, 160, 300],
+    desc: 'Stall 3 m/s slower, floatier lift per level' },
+  { id: 'tank', name: 'Auxiliary Tank', icon: '⛽', costs: [70, 150, 280],
+    desc: '+18% fuel capacity per level' },
+  { id: 'armor', name: 'Reinforced Airframe', icon: '🛡️', costs: [80, 170, 310],
+    desc: '−20% touchdown & strike damage per level' },
+];
+// Living-world furniture: harbours with cranes, bridges, a rail loop, a ship lane.
+export const HARBORS = [
+  { x: -4780, y: -3350, rot: 0.7, name: 'Gullhaven Docks' },
+  { x: -2380, y: -1750, rot: -0.5, name: 'Brinewick Quay' },
+  { x: 3420, y: -1150, rot: 1.9, name: 'Cinderford Port' },
+  { x: -3150, y: 1850, rot: 2.6, name: 'Stormwatch Pier' },
+];
+export const BRIDGES = [
+  { ax: -3450, ay: -2180, bx: -2520, by: -1620, deck: 52, name: 'Gullhaven Causeway' },
+  { ax: -1180, ay: 320, bx: -260, by: 320, deck: 48, name: 'Silverthread Bridge' },
+];
+export const RAIL_LOOP = [
+  [-3900, -2450], [-2900, -1650], [-2100, -800], [-900, -1500], [250, -1950],
+  [1500, -1400], [2550, -850], [2350, 250], [1500, 1650], [100, 1500],
+  [-1300, 1950], [-2350, 2050], [-3200, 900], [-3950, -600],
+];
+export const SHIP_LANE = { ax: -5600, ay: -4300, bx: 4600, by: -3900 };
+export const TRAFFIC_CALLSIGNS = ['VK-3 “Gull”', 'Post-9', 'Harbour Air 2', 'Kestrel-5', 'Aurora-7', 'Brine-4'];
 
 // Deterministic scatter: houses per town, trees on forested land, boats, balloons.
 export function buildScatter() {
-  const houses = [], trees = [], boats = [];
+  const houses = [], trees = [], boats = [], towers = [];
   TOWNS.forEach((t, ti) => {
     const rng = mulberry32(1000 + ti * 77);
     for (let i = 0; i < 64; i++) {
@@ -194,7 +247,19 @@ export function buildScatter() {
     if (terrainHeight(x, y) > -6) continue;
     boats.push({ x, y, rot: rng() * Math.PI * 2, hue: ['#c63b2e', '#14707e', '#e8dcc0', '#d9930d'][i % 4] });
   }
-  return { houses, trees, boats };
+  // downtown towers with lit-window grids (city lights after dark)
+  TOWNS.forEach((t, ti) => {
+    const trng = mulberry32(7000 + ti * 131);
+    for (let i = 0; i < 11; i++) {
+      const a = trng() * Math.PI * 2, d = Math.pow(trng(), 0.7) * t.r * 0.45;
+      const x = t.x + Math.cos(a) * d, y = t.y + Math.sin(a) * d * 0.8;
+      const h = terrainHeight(x, y);
+      if (h < 4 || h > 110) continue;
+      towers.push({ x, y, h, w: 34 + trng() * 26, ht: 62 + trng() * 95, rot: trng() * Math.PI,
+        wall: ['#cbd5e1', '#e8dcc0', '#b8c4d4', '#d9c7a7'][Math.floor(trng() * 4)], seed: trng() * 100 });
+    }
+  });
+  return { houses, trees, boats, towers };
 }
 
 // Ring route between two strips: a gentle S-curve with altitude steps.
