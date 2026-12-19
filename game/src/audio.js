@@ -93,4 +93,14 @@ export class AudioEngine {
     if (win) this.tone(1319, 0.9, 'sine', 0.14, 0.68);
   }
   unlock() { [784, 988, 1175].forEach((n, i) => this.tone(n, 0.4, 'sine', 0.15, i * 0.1)); }
+  radio() { // squelch + two clipped blips, like a tower call
+    this.noise(0.06, 0.10, 2400, 0, 'bandpass');
+    this.tone(1240, 0.07, 'square', 0.045, 0.05);
+    this.tone(930, 0.09, 'square', 0.045, 0.15);
+    this.noise(0.05, 0.08, 2400, 0.28, 'bandpass');
+  }
+  coin() { this.tone(1568, 0.12, 'triangle', 0.16); this.tone(2093, 0.3, 'triangle', 0.15, 0.09); }
+  sputter() { for (let i = 0; i < 5; i++) this.noise(0.09, 0.22, 300, i * 0.17); this.tone(90, 0.7, 'sawtooth', 0.14, 0, -40); }
+  alarm() { this.tone(740, 0.16, 'square', 0.09); this.tone(554, 0.2, 'square', 0.09, 0.18); }
+  whoosh() { this.noise(0.55, 0.30, 900, 0, 'bandpass'); }
 }
