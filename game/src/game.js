@@ -28,7 +28,7 @@ let save = { unlocked: 1, stars: {}, best: {}, achievements: [], ringsTotal: 0, 
   coins: 150, earnedTotal: 0, contractsDone: 0, eventsHandled: 0, nearMisses: 0,
   upgrades: { engine: 0, wing: 0, tank: 0, armor: 0 }, log: [], bestTrial: 0,
   paint: { body: null, trim: null, decal: 0 }, decalsOwned: [0],
-  rescues: 0, choicesMade: 0, bestLanding: null };
+  rescues: 0, choicesMade: 0, bestLanding: null, bestDrop: 0, deckLandings: 0, gateBest: 0 };
 try { const raw = localStorage.getItem(SAVE_KEY);
   if (raw) { const p = JSON.parse(raw); save = { ...save, ...p,
     upgrades: { ...save.upgrades, ...(p.upgrades || {}) },
@@ -278,6 +278,10 @@ function newFlight(opts) {
     touchdown: null, propAngle: 0, shake: 0, prevRingDist: 1e9, finalCalled: false,
     contract: opts.contract || null, airshow: !!opts.airshow, trial: !!opts.trial,
     rescue: opts.rescue ? { ...opts.rescue, progress: 0, aboard: false } : null,
+    gates: !!opts.gates, gateSplit: null, gateLastAt: 0,
+    drop: opts.drop ? { ...opts.drop, cratesLeft: 3, landed: 0, best: null, score: 0, cool: 0 } : null,
+    crates: [],
+    barge: opts.barge ? { ...opts.barge } : null,
     choice: null, choiceAt: 17 + Math.random() * 12, choiceDone: false, rushBonus: 0,
     trace: [], traceAt: 0,
     event: null, eventAt: 34 + Math.random() * 42, eventDone: false,
@@ -285,6 +289,7 @@ function newFlight(opts) {
   };
   if (G.flight.contract?.kind === 'heavy') { G.flight.fuel *= 0.88; }
   if (G.flight.rescue) G.flight.objective = 'rescue';
+  if (G.flight.drop) G.flight.objective = 'drop';
   G.weatherKey = opts.weather; G.weather = WEATHERS[opts.weather];
   G.sunDrop = 0; G.radio = []; G.radioAt = 6;
   initTraffic(hashStr(opts.mode + opts.from + '-' + opts.to + opts.weather));
@@ -357,6 +362,102 @@ function startRescue(weather = 'dusk') {
   radioSay(`Tower: VK-7, mayday relay — ${site.boat} is taking water off ${site.name}.`);
   announce(`Rescue flight: winch the survivor off ${site.boat}, then land at ${dest.name}.`);
 }
+// ---------- v4 modes: gate run, cargo drop, barge deck ----------
+// Gate Run: a low pylon slalom at clear noon — split timer vs par pace.
+function startGates() {
+  const rings = makeRings(STRIPS[0], STRIPS[1], 10, 20261220);
+  rings.forEach((r) => { r.alt = Math.max(195, Math.max(0, terrainHeight(r.x, r.y)) + 175); });
+  newFlight({ mode: 'gates', from: 0, to: 1, weather: 'noon', par: 165,
+    airStart: true, gates: true, rings });
+  const f = G.flight;
+  f.speed = 76; f.throttle = 0.85;
+  banner('🏁 GATE RUN', '10 pylons, low and fast — splits vs par pace, then land at Brinewick', '#fde68a');
+  radioSay('Race control: course is hot, VK-7. Gate 1 ahead — send it!');
+  announce('Gate Run: thread all 10 pylons between the striped posts, then land at Brinewick.');
+}
+// Cargo Drop: three parachute crates onto a bullseye field, then land.
+function dropSite() {
+  const today = new Date().toISOString().slice(0, 10);
+  const rng = mulberry32(hashStr('vesper-drop-' + today));
+  const base = STRIPS[2]; // Tallowmere fields
+  for (let k = 0; k < 80; k++) {
+    const a = rng() * Math.PI * 2, d = 1500 + rng() * 1300;
+    const x = base.x + Math.cos(a) * d, y = base.y + Math.sin(a) * d;
+    const h = terrainHeight(x, y);
+    if (h > 8 && h < 65) return { x, y, ground: h, name: 'Tallowmere drop field' };
+  }
+  return { x: base.x + 1500, y: base.y - 600, ground: Math.max(0, terrainHeight(base.x + 1500, base.y - 600)), name: 'Tallowmere drop field' };
+}
+function startDrop(weather = 'dawn') {
+  const site = dropSite();
+  newFlight({ mode: 'drop', from: 2, to: 2, weather, par: 300,
+    airStart: true, drop: site, rings: [] });
+  const f = G.flight;
+  f.x = site.x - 2700; f.y = site.y + 500;
+  f.hdg = (Math.atan2(site.x - f.x, site.y - f.y) / DEG + 360) % 360;
+  f.alt = site.ground + 330; f.speed = 62; f.throttle = 0.66; f.objective = 'drop';
+  banner('📦 CARGO DROP', '3 crates, one bullseye — X (or click) to drop, watch the impact sight', '#bbf7d0');
+  radioSay('Ground crew: drop field is marked and smoking, VK-7. Mind the drift!');
+  announce('Cargo Drop: press X to drop each crate over the bullseye, then land at Tallowmere.');
+}
+function dropCrate() {
+  const f = G.flight;
+  if (!f || f.mode !== 'drop' || !f.drop || f.objective !== 'drop') return false;
+  if (!f.airborne || f.drop.cratesLeft <= 0 || f.drop.cool > 0) return false;
+  f.drop.cratesLeft--; f.drop.cool = 1.4;
+  const fx = Math.sin(f.hdg * DEG), fy = Math.cos(f.hdg * DEG);
+  f.crates.push({ x: f.x, y: f.y, alt: f.alt - 6, vx: fx * f.speed, vy: fy * f.speed,
+    vs: Math.min(0, f.vspeed), t: 0, landed: false, dist: null, pts: 0 });
+  audio.dropWhistle();
+  radioSay(`Mara: crate away! ${f.drop.cratesLeft} left in the hold.`);
+  return true;
+}
+// predicted impact point if a crate left the hold right now (the drop sight)
+function predictDrop(f) {
+  if (!f.drop) return null;
+  const wind = f.windNow || { dir: f.windDir, speed: f.windBase };
+  const wx = Math.sin(wind.dir * DEG) * wind.speed, wy = Math.cos(wind.dir * DEG) * wind.speed;
+  let x = f.x, y = f.y, alt = f.alt - 6;
+  let vx = Math.sin(f.hdg * DEG) * f.speed, vy = Math.cos(f.hdg * DEG) * f.speed;
+  let vs = Math.min(0, f.vspeed), t = 0;
+  const dt = 0.12;
+  while (t < 40) {
+    t += dt;
+    const chute = t > 0.7;
+    vs += ((chute ? -18 : -38) - vs) * Math.min(1, dt * (chute ? 1.6 : 0.8));
+    const drag = chute ? 0.35 : 0.08;
+    vx += (wx - vx) * Math.min(1, dt * drag); vy += (wy - vy) * Math.min(1, dt * drag);
+    x += vx * dt; y += vy * dt; alt += vs * dt;
+    if (alt <= Math.max(terrainHeight(x, y), 0) + 2) break;
+  }
+  return { x, y, dist: Math.hypot(x - f.drop.x, y - f.drop.y) };
+}
+// Barge Deck: land on the moving post-barge in the south lane.
+function deckPos(f) {
+  const b = f.barge;
+  if (!b) return null;
+  const t = f.elapsed;
+  return { x: b.baseX + Math.sin(t * 0.014 + b.phase) * 420,
+    y: b.baseY + Math.sin(t * 0.009 + b.phase) * 90,
+    vx: Math.cos(t * 0.014 + b.phase) * 420 * 0.014,
+    vy: Math.cos(t * 0.009 + b.phase) * 90 * 0.009,
+    hdg: b.hdg, alt: b.alt, len: b.len, wid: b.wid };
+}
+function startBarge(weather = 'dusk') {
+  const barge = { baseX: -2600, baseY: -4250, hdg: 92, alt: 14, len: 560, wid: 124, phase: 0.8 };
+  const rings = makeRings({ x: barge.baseX - 2800, y: barge.baseY + 1000 },
+    { x: barge.baseX, y: barge.baseY }, 4, 424242);
+  rings.forEach((r, i) => { r.alt = 400 - i * 45; });
+  newFlight({ mode: 'barge', from: 1, to: 1, weather, par: 300,
+    airStart: true, barge, rings });
+  const f = G.flight;
+  f.x = barge.baseX - 3400; f.y = barge.baseY + 1150;
+  f.hdg = (Math.atan2(rings[0].x - f.x, rings[0].y - f.y) / DEG + 360) % 360;
+  f.alt = 460; f.speed = 68; f.throttle = 0.72;
+  banner('⚓ BARGE DECK', 'Thread 4 rings, then trap on the moving MV Postbarge — aim for the wires', '#a5f3fc');
+  radioSay('Deck officer: Postbarge is steaming east, VK-7. Deck is yours when ready.');
+  announce('Barge Deck: fly the rings, then land on the moving barge deck in the south lane.');
+}
 function ghostPos(f) {
   const pts = [{ x: STRIPS[f.from].x, y: STRIPS[f.from].y, alt: STRIPS[f.from].elev + 300 },
     ...f.rings.map((r) => ({ x: r.x, y: r.y, alt: r.alt })),
@@ -395,7 +496,7 @@ function stepFlight(dt) {
   f.elapsed += dt;
   G.sunDrop = clamp(f.elapsed / 420, 0, 1); // light slides toward evening/night as you fly
   // emergencies: one scheduled surprise per flight, E handles it in the warn window
-  if (!f.eventDone && f.airborne && f.elapsed > f.eventAt && f.objective === 'ring') {
+  if (!f.eventDone && f.airborne && f.elapsed > f.eventAt && f.objective === 'ring' && f.mode !== 'gates') {
     f.eventDone = true; triggerEvent(f);
   }
   if (f.event && f.event.phase === 'warn') {
@@ -413,7 +514,7 @@ function stepFlight(dt) {
     }
   }
   // co-pilot choice: once per flight, on the ring run, never during an emergency
-  if (!f.choiceDone && f.airborne && f.objective === 'ring' && !f.event && f.elapsed > f.choiceAt) {
+  if (!f.choiceDone && f.airborne && f.objective === 'ring' && f.mode !== 'gates' && !f.event && f.elapsed > f.choiceAt) {
     f.choiceDone = true; triggerChoice(f);
   }
   if (f.choice) {
@@ -440,6 +541,41 @@ function stepFlight(dt) {
       }
     } else {
       r.progress = clamp(r.progress - dt / 14, 0, 1);
+    }
+  }
+  // cargo-drop crates: ballistic, then parachute drift with the wind
+  if (f.drop) {
+    f.drop.cool = Math.max(0, f.drop.cool - dt);
+    const windNow = f.windNow || { dir: f.windDir, speed: f.windBase };
+    const wx = Math.sin(windNow.dir * DEG) * windNow.speed;
+    const wy = Math.cos(windNow.dir * DEG) * windNow.speed;
+    for (const c of f.crates) {
+      if (c.landed) continue;
+      c.t += dt;
+      const chute = c.t > 0.7;
+      c.vs += ((chute ? -18 : -38) - c.vs) * Math.min(1, dt * (chute ? 1.6 : 0.8));
+      const drag = chute ? 0.35 : 0.08;
+      c.vx += (wx - c.vx) * Math.min(1, dt * drag);
+      c.vy += (wy - c.vy) * Math.min(1, dt * drag);
+      c.x += c.vx * dt; c.y += c.vy * dt; c.alt += c.vs * dt;
+      const gnd = Math.max(terrainHeight(c.x, c.y), 0);
+      if (c.alt <= gnd + 2) {
+        c.alt = gnd + 2; c.landed = true;
+        c.dist = Math.hypot(c.x - f.drop.x, c.y - f.drop.y);
+        c.pts = c.dist < 60 ? 1500 : c.dist < 150 ? 1000 : c.dist < 300 ? 600 : c.dist < 550 ? 300 : 50;
+        f.drop.landed++; f.drop.score += c.pts; f.score += c.pts;
+        if (f.drop.best === null || c.dist < f.drop.best) f.drop.best = c.dist;
+        if (c.dist < 60) unlock('bullseye-drop');
+        floater(W / 2, H * 0.34, `📦 ${c.dist < 60 ? 'BULLSEYE!' : 'Crate down'} ${Math.round(c.dist)} m · +${fmt(c.pts)}`,
+          c.dist < 150 ? '#4ade80' : '#fde68a');
+        burst(W / 2, H * 0.55, '#4ade80', 22);
+        audio.thud(0.35); audio.coin();
+        radioSay(`Ground crew: crate ${f.drop.landed} down, ${Math.round(c.dist)} metres from the bullseye!`);
+        if (f.drop.landed >= 3 && f.objective === 'drop') {
+          f.objective = 'land';
+          banner('📦 ALL CRATES AWAY', `Best ${Math.round(f.drop.best)} m · now land at ${STRIPS[f.to].name}`, '#bbf7d0');
+        }
+      }
     }
   }
   // approach trace for the landing replay / best-landing ghost
@@ -607,10 +743,12 @@ function stepFlight(dt) {
   // objective transitions
   if (f.objective === 'ring' && f.ringIdx >= f.rings.length) {
     f.objective = 'land';
-    banner('Satchel run complete', `Land at ${STRIPS[f.to].name} — follow the approach lights`, '#fde68a');
+    if (f.mode === 'barge') banner('⚓ DECK IS YOURS', 'MV Postbarge steaming east — slow, flaps, aim for the arrestor wires', '#a5f3fc');
+    else if (f.mode === 'gates') banner('🏁 COURSE COMPLETE', `Land at ${STRIPS[f.to].name} to stop the clock`, '#fde68a');
+    else banner('Satchel run complete', `Land at ${STRIPS[f.to].name} — follow the approach lights`, '#fde68a');
     audio.ring(6);
   }
-  if (f.objective === 'land' && !f.finalCalled) {
+  if (f.objective === 'land' && !f.finalCalled && f.mode !== 'barge') {
     const s = STRIPS[f.to];
     if (Math.hypot(f.x - s.x, f.y - s.y) < 2600) { f.finalCalled = true; toast(`${s.name} in sight — gear down, flaps when slow (F)`, '#a5f3fc'); }
   }
@@ -622,7 +760,9 @@ function checkRings() {
   const r = f.rings[f.ringIdx];
   const dist = Math.hypot(f.x - r.x, f.y - r.y, (f.alt - r.alt) * 0.9);
   const R = diff().ringR;
-  if (dist < R) {
+  // gates are wide and low: pass between the pylons, near gate height
+  const gatePass = f.gates && Math.hypot(f.x - r.x, f.y - r.y) < 115 && Math.abs(f.alt - r.alt) < 90;
+  if (dist < R || gatePass) {
     const acc = clamp(1 - dist / R, 0, 1);
     r.done = true; f.ringsHit++; f.combo++; f.bestCombo = Math.max(f.bestCombo, f.combo);
     const pts = Math.round((500 + acc * 500 + Math.min(f.combo - 1, 6) * 60) * diff().scoreMul);
@@ -632,9 +772,19 @@ function checkRings() {
     if (save.ringsTotal >= 50) unlock('ring-ace');
     if (dist < 12) unlock('bullseye');
     if (f.combo >= 5) unlock('combo-5');
-    floater(W / 2, H * 0.34, `+${fmt(pts)}  ${acc > 0.8 ? 'BULLSEYE!' : acc > 0.5 ? 'Clean through!' : 'Through!'}${f.combo > 1 ? `  ×${f.combo} chain` : ''}`, '#fde68a');
+    if (f.gates) {
+      const parAtGate = f.par * (f.ringIdx + 1) / f.rings.length;
+      f.gateSplit = f.elapsed - parAtGate;
+      f.gateLastAt = f.elapsed;
+      floater(W / 2, H * 0.34, `🏁 Gate ${f.ringIdx + 1} · split ${f.gateSplit <= 0 ? '−' : '+'}${Math.abs(f.gateSplit).toFixed(1)}s vs par · +${fmt(pts)}`,
+        f.gateSplit <= 0 ? '#4ade80' : '#fde68a');
+      if (f.ringsHit >= 8) unlock('gate-ace');
+      audio.gate();
+    } else {
+      floater(W / 2, H * 0.34, `+${fmt(pts)}  ${acc > 0.8 ? 'BULLSEYE!' : acc > 0.5 ? 'Clean through!' : 'Through!'}${f.combo > 1 ? `  ×${f.combo} chain` : ''}`, '#fde68a');
+      audio.ring(f.combo);
+    }
     burst(W / 2, H * 0.42, '#facc15', 26);
-    audio.ring(f.combo);
     f.ringIdx++; f.prevRingDist = 1e9;
     return;
   }
@@ -653,6 +803,33 @@ function checkRings() {
 function checkGroundContact() {
   const f = G.flight;
   if (f.liftoffGrace > 0) { f.liftoffGrace -= 1 / 60; return; }
+  // barge deck: a moving runway 14 m over the sea — trap on it, don't ditch
+  if (f.mode === 'barge' && f.barge && f.vspeed <= 1.2) {
+    const deck = deckPos(f);
+    const fx = Math.sin(deck.hdg * DEG), fy = Math.cos(deck.hdg * DEG);
+    const relX = f.x - deck.x, relY = f.y - deck.y;
+    const along = relX * fx + relY * fy;
+    const across = relX * fy - relY * fx;
+    if (Math.abs(along) < deck.len / 2 && Math.abs(across) < deck.wid / 2 && f.alt <= deck.alt + 3.4) {
+      const sink = -f.vspeed;
+      const alignErr = Math.min(Math.abs(angDiff(f.hdg, deck.hdg)), Math.abs(angDiff(f.hdg, deck.hdg + 180)));
+      f.touchdown = { sink, speed: f.speed, onRunway: true, across, along, alignErr,
+        water: false, atDest: true, fuelOut: f.fuel <= 0, deck: true };
+      f.alt = deck.alt + 3;
+      if (sink > 13 || (f.speed > 95 && sink > 7) || Math.abs(f.roll) > 0.85) {
+        crash('Hard impact'); return;
+      }
+      f.airborne = false;
+      const dmg = clamp((sink - 3.2) * 7, 0, 60) * diff().dmgMul * (1 - upg('armor') * 0.2);
+      f.damage = clamp(f.damage + dmg, 0, 100);
+      f.shake = clamp(sink / 9, 0.25, 1);
+      audio.deck();
+      burst(W / 2, H * 0.72, '#e2e8f0', 34);
+      if (f.damage >= 100) { crash('Airframe written off'); return; }
+      finishLanding(true);
+      return;
+    }
+  }
   const ground = Math.max(terrainHeight(f.x, f.y), 0);
   if (f.alt > ground + 3.2 || f.vspeed > 1.2) return;
   // touchdown / impact
@@ -737,6 +914,12 @@ function finishRun(delivered, reason) {
   if (f.mode === 'rescue' && delivered && !f.rescue?.aboard) {
     delivered = false; reason = 'Landed — but the survivor is still waiting';
   }
+  if (f.mode === 'drop' && delivered && (!f.drop || f.drop.landed === 0)) {
+    delivered = false; reason = 'Landed — but every crate is still aboard';
+  }
+  if (f.mode === 'barge' && delivered && !f.touchdown?.deck) {
+    delivered = false; reason = 'Landed ashore — the deck was the destination';
+  }
   const timeBonus = delivered ? Math.max(0, Math.round((f.par - f.elapsed) * 6)) : 0;
   const fuelBonus = delivered ? Math.round(f.fuel * 4) : 0;
   const dmgPenalty = Math.round(f.damage * 9);
@@ -756,6 +939,15 @@ function finishRun(delivered, reason) {
   } else if (delivered && f.mode === 'rescue') {
     earnings = 240 + (f.damage < 5 ? 50 : 0);
     earnNote = f.damage < 5 ? 'rescue reward + gentle bonus' : 'rescue reward';
+  } else if (delivered && f.mode === 'drop') {
+    earnings = 60 + Math.round((f.drop?.score || 0) / 20);
+    earnNote = `drop pay · best crate ${f.drop?.best != null ? Math.round(f.drop.best) + ' m' : '—'}`;
+  } else if (delivered && f.mode === 'barge') {
+    earnings = 190 + Math.round((f.landingScore || 0) / 10);
+    earnNote = 'deck trap bonus';
+  } else if (delivered && f.mode === 'gates') {
+    earnings = 45 + f.ringsHit * 12 + Math.max(0, Math.round((f.par - f.elapsed) * 1.5));
+    earnNote = `gate purse · ${f.ringsHit}/${f.rings.length} pylons`;
   } else if (delivered) {
     earnings = 35 + stars * 15 + f.ringsHit * 4;
     earnNote = 'satchel fee';
@@ -766,6 +958,7 @@ function finishRun(delivered, reason) {
     ringsTotal: f.rings.length, bestCombo: f.bestCombo, elapsed: f.elapsed, damage: f.damage,
     touchdown: f.touchdown, mode: f.mode, legIndex: f.legIndex, from: f.from, to: f.to, newUnlock: false,
     earnings, earnNote, contract: f.contract, rescue: f.rescue,
+    drop: f.drop, barge: !!f.barge, gates: !!f.gates,
     landingParts: landingParts(f.touchdown), trace: f.trace.slice(),
     bestLanding: save.bestLanding };
   if (delivered) {
@@ -799,6 +992,10 @@ function finishRun(delivered, reason) {
       save.rescues++; unlock('rescue');
       if (save.rescues >= 3) unlock('rescue-ace');
     }
+    if (f.mode === 'barge') { save.deckLandings++; unlock('deck-landing'); }
+    if (f.mode === 'drop' && f.drop?.best != null)
+      save.bestDrop = save.bestDrop ? Math.min(save.bestDrop, Math.round(f.drop.best)) : Math.round(f.drop.best);
+    if (f.mode === 'gates') save.gateBest = Math.max(save.gateBest || 0, f.ringsHit);
     if ((f.landingScore || 0) > 0 && f.trace.length > 4) {
       if (save.bestLanding && f.landingScore > save.bestLanding.score) unlock('best-landing');
       if (!save.bestLanding || f.landingScore > save.bestLanding.score) {
@@ -812,7 +1009,10 @@ function finishRun(delivered, reason) {
     if (save.earnedTotal >= 1000) unlock('tycoon');
     save.log.unshift({ route: `${STRIPS[f.from].name} → ${STRIPS[f.to].name}`,
       what: f.contract ? `${f.contract.icon} ${f.contract.cargo}`
-        : f.mode === 'rescue' ? `🛟 Rescue ${f.rescue.boat}` : f.mode,
+        : f.mode === 'rescue' ? `🛟 Rescue ${f.rescue.boat}`
+        : f.mode === 'gates' ? `🏁 Gate Run ${f.ringsHit}/${f.rings.length}`
+        : f.mode === 'drop' ? `📦 Cargo Drop · best ${f.drop?.best != null ? Math.round(f.drop.best) + ' m' : '—'}`
+        : f.mode === 'barge' ? '⚓ Barge deck trap' : f.mode,
       grade, score: total, pay: earnings, date: new Date().toISOString().slice(0, 10) });
     save.log = save.log.slice(0, 14);
     persist();
@@ -1745,6 +1945,291 @@ function drawRescue() {
     text(ctx, label, p.x, flareY - s * 0.55 - 20, 14, '#ffffff');
   }
 }
+
+// ---------- v4 rendering: gate pylons, drop field, barge deck ----------
+function line3(a, b, color, width) {
+  const pa = project(a[0], a[1], a[2]), pb = project(b[0], b[1], b[2]);
+  if (!pa || !pb) return;
+  ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(pa.x, pa.y); ctx.lineTo(pb.x, pb.y); ctx.stroke();
+  ctx.lineCap = 'butt';
+}
+function drawGates() {
+  const f = G.flight;
+  if (!f) return;
+  const order = f.rings.map((r, i) => ({ r, i, dd: Math.hypot(r.x - f.x, r.y - f.y) }))
+    .sort((a, b) => b.dd - a.dd);
+  for (const { r, i } of order) {
+    if (i > f.ringIdx + 3 || r.done || r.missed) continue;
+    const fx = Math.sin(r.hdg * DEG), fy = Math.cos(r.hdg * DEG);
+    const rx = fy, ry = -fx;
+    const isNext = i === f.ringIdx;
+    const half = 95, top = r.alt + 58;
+    const centre = project(r.x, r.y, r.alt);
+    if (!centre) continue;
+    // beacon over the next gate
+    if (isNext) {
+      const groundP = project(r.x, r.y, Math.max(terrainHeight(r.x, r.y), 0));
+      if (groundP) {
+        const bg = ctx.createLinearGradient(0, centre.y, 0, groundP.y);
+        bg.addColorStop(0, 'rgba(250,204,21,.30)'); bg.addColorStop(1, 'rgba(250,204,21,0)');
+        ctx.fillStyle = bg;
+        const bw = clamp(centre.scale * 30, 3, 34);
+        ctx.fillRect(centre.x - bw / 2, centre.y, bw, groundP.y - centre.y);
+      }
+    }
+    // striped pylons, ground to banner height
+    for (const side of [-1, 1]) {
+      const px = r.x + rx * half * side, py = r.y + ry * half * side;
+      const gnd = Math.max(terrainHeight(px, py), 0);
+      const segs = 7;
+      for (let sIdx = 0; sIdx < segs; sIdx++) {
+        const a0 = gnd + (top - gnd) * sIdx / segs;
+        const a1 = gnd + (top - gnd) * (sIdx + 1) / segs;
+        const col = r.done ? '#4ade80' : r.missed ? '#64748b'
+          : (sIdx % 2 ? '#f8fafc' : (isNext ? '#dc2626' : '#0e7490'));
+        line3([px, py, a0], [px, py, a1], fogMix(col, centre.fwd),
+          clamp(centre.scale * 13, 2, 15));
+      }
+      // pylon cap ball + pennant
+      const cap = project(px, py, top + 6);
+      if (cap) {
+        ctx.beginPath(); ctx.arc(cap.x, cap.y, clamp(centre.scale * 11, 2.5, 11), 0, Math.PI * 2);
+        ctx.fillStyle = isNext ? '#facc15' : '#e2e8f0'; ctx.fill();
+        ctx.strokeStyle = 'rgba(15,23,42,.6)'; ctx.lineWidth = 1.6; ctx.stroke();
+        const fl = Math.sin(G.time * 6 + i + side) * clamp(centre.scale * 8, 2, 9);
+        ctx.beginPath(); ctx.moveTo(cap.x, cap.y);
+        ctx.lineTo(cap.x + side * clamp(centre.scale * 34, 6, 36), cap.y + 5 + fl);
+        ctx.lineTo(cap.x, cap.y + clamp(centre.scale * 15, 4, 15));
+        ctx.closePath(); ctx.fillStyle = isNext ? '#dc2626' : '#0891b2'; ctx.fill();
+      }
+    }
+    // top banner between the pylons with the gate number
+    const bl = project(r.x - rx * half, r.y - ry * half, top);
+    const br = project(r.x + rx * half, r.y + ry * half, top);
+    if (bl && br) {
+      ctx.strokeStyle = r.done ? 'rgba(74,222,128,.9)' : isNext ? '#facc15' : 'rgba(45,212,191,.85)';
+      ctx.lineWidth = clamp(centre.scale * 7, 1.6, 8);
+      ctx.beginPath(); ctx.moveTo(bl.x, bl.y); ctx.lineTo(br.x, br.y); ctx.stroke();
+      // bunting triangles along the banner
+      const n = 9;
+      for (let bIdx = 0; bIdx < n; bIdx++) {
+        const u = (bIdx + 0.5) / n;
+        const bx = lerp(bl.x, br.x, u), by = lerp(bl.y, br.y, u);
+        const s = clamp(centre.scale * 16, 2, 15);
+        ctx.beginPath(); ctx.moveTo(bx - s * 0.5, by); ctx.lineTo(bx + s * 0.5, by);
+        ctx.lineTo(bx, by + s); ctx.closePath();
+        ctx.fillStyle = ['#dc2626', '#facc15', '#0891b2', '#f8fafc'][bIdx % 4]; ctx.fill();
+      }
+    }
+    if (centre.scale > 0.045 && i === f.ringIdx) {
+      const label = `GATE ${i + 1}`;
+      panel(ctx, centre.x - 37, centre.y - clamp(centre.scale * 130, 16, 190) - 16, 74, 25, 12,
+        isNext ? 'rgba(120,53,4,.92)' : 'rgba(8,47,73,.85)', isNext ? '#facc15' : '#2dd4bf', 1.7);
+      text(ctx, label, centre.x, centre.y - clamp(centre.scale * 130, 16, 190) - 3.5, 13.5, '#ffffff');
+    }
+  }
+}
+function drawDrop() {
+  const f = G.flight;
+  if (!f || !f.drop) return;
+  const d = f.drop;
+  const centre = project(d.x, d.y, d.ground + 2);
+  if (centre && centre.x > -700 && centre.x < W + 700) {
+    // bullseye rings painted on the field (projected circles)
+    const rings = [[550, 'rgba(248,250,252,.75)'], [300, 'rgba(220,38,38,.85)'],
+      [150, 'rgba(248,250,252,.9)'], [60, 'rgba(250,204,21,.95)']];
+    for (const [rad, col] of rings) {
+      ctx.beginPath();
+      let started = false;
+      for (let sIdx = 0; sIdx <= 44; sIdx++) {
+        const a = sIdx / 44 * Math.PI * 2;
+        const wx = d.x + Math.cos(a) * rad, wy = d.y + Math.sin(a) * rad;
+        const p = project(wx, wy, Math.max(terrainHeight(wx, wy), 0) + 2);
+        if (!p) { started = false; continue; }
+        if (!started) { ctx.moveTo(p.x, p.y); started = true; } else ctx.lineTo(p.x, p.y);
+      }
+      ctx.strokeStyle = col; ctx.lineWidth = clamp(centre.scale * 10, 2, 11); ctx.stroke();
+    }
+    // centre star + label
+    const s = clamp(centre.scale * 46, 5, 42);
+    ctx.save(); ctx.translate(centre.x, centre.y); ctx.rotate(G.time * 0.4);
+    ctx.beginPath();
+    for (let k = 0; k < 10; k++) {
+      const a = k * Math.PI / 5, rr2 = k % 2 ? s * 0.45 : s;
+      const px = Math.cos(a) * rr2, py = Math.sin(a) * rr2 * 0.42;
+      if (k) ctx.lineTo(px, py); else ctx.moveTo(px, py);
+    }
+    ctx.closePath(); ctx.fillStyle = '#facc15'; ctx.fill();
+    ctx.strokeStyle = '#92400e'; ctx.lineWidth = 2; ctx.stroke(); ctx.restore();
+    if (centre.fwd < 6000) {
+      panel(ctx, centre.x - 104, centre.y - clamp(centre.scale * 190, 22, 170) - 34, 208, 28, 14,
+        'rgba(20,60,30,.92)', '#4ade80', 1.9);
+      text(ctx, '📦 DROP ZONE · bullseye 60 m', centre.x,
+        centre.y - clamp(centre.scale * 190, 22, 170) - 20, 13.5, '#ffffff');
+    }
+    // orange smoke flares marking the field edge
+    for (let k = 0; k < 4; k++) {
+      const a = k * Math.PI / 2 + 0.6;
+      const fx2 = d.x + Math.cos(a) * 430, fy2 = d.y + Math.sin(a) * 430;
+      const fp = project(fx2, fy2, Math.max(terrainHeight(fx2, fy2), 0));
+      if (!fp) continue;
+      for (let j = 0; j < 5; j++) {
+        const u = (G.time * 0.22 + j / 5 + k * 0.17) % 1;
+        ctx.globalAlpha = (1 - u) * 0.55;
+        ctx.beginPath();
+        ctx.arc(fp.x + u * clamp(fp.scale * 60, 4, 46), fp.y - u * clamp(fp.scale * 150, 8, 110),
+          clamp(fp.scale * (10 + u * 26), 2.5, 30), 0, Math.PI * 2);
+        ctx.fillStyle = '#fb923c'; ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+  }
+  // predicted impact sight
+  if (f.objective === 'drop' && d.cratesLeft > 0 && f.airborne) {
+    const pred = predictDrop(f);
+    if (pred) {
+      const p = project(pred.x, pred.y, Math.max(terrainHeight(pred.x, pred.y), 0) + 3);
+      if (p && p.x > -80 && p.x < W + 80 && p.y > 0 && p.y < H) {
+        const good = pred.dist < 150;
+        const col = good ? '#4ade80' : pred.dist < 300 ? '#facc15' : '#f87171';
+        const s = clamp(p.scale * 55, 9, 40) * (1 + Math.sin(G.time * 5) * 0.08);
+        ctx.strokeStyle = col; ctx.lineWidth = 3.4; ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(p.x - s, p.y - s * 0.5); ctx.lineTo(p.x + s, p.y + s * 0.5);
+        ctx.moveTo(p.x + s, p.y - s * 0.5); ctx.lineTo(p.x - s, p.y + s * 0.5);
+        ctx.stroke(); ctx.lineCap = 'butt';
+        ctx.beginPath(); ctx.ellipse(p.x, p.y, s * 1.25, s * 0.62, 0, 0, Math.PI * 2);
+        ctx.strokeStyle = col; ctx.lineWidth = 2.2; ctx.stroke();
+        panel(ctx, p.x - 62, p.y - s - 36, 124, 24, 12, 'rgba(8,20,38,.88)', col, 1.7);
+        text(ctx, `sight ${Math.round(pred.dist)} m`, p.x, p.y - s - 24, 13, '#ffffff');
+      }
+    }
+  }
+  // crates under parachute (and landed crates on the field)
+  for (const c of f.crates) {
+    const p = project(c.x, c.y, c.alt);
+    if (!p || p.x < -160 || p.x > W + 160) continue;
+    const s = clamp(p.scale * 52, 5, 54);
+    if (!c.landed && c.t > 0.7) {
+      // canopy
+      const sway = Math.sin(G.time * 2.2 + c.x * 0.01) * s * 0.14;
+      ctx.beginPath();
+      ctx.ellipse(p.x + sway, p.y - s * 1.55, s * 1.15, s * 0.52, 0, Math.PI, Math.PI * 2);
+      ctx.closePath();
+      ctx.fillStyle = '#dc2626'; ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(p.x + sway, p.y - s * 1.55, s * 0.55, s * 0.52, 0, Math.PI, Math.PI * 2);
+      ctx.closePath(); ctx.fillStyle = '#f8fafc'; ctx.fill();
+      ctx.strokeStyle = 'rgba(15,23,42,.75)'; ctx.lineWidth = Math.max(1, s * 0.05);
+      ctx.beginPath();
+      ctx.moveTo(p.x + sway - s * 1.05, p.y - s * 1.55); ctx.lineTo(p.x - s * 0.3, p.y - s * 0.3);
+      ctx.moveTo(p.x + sway + s * 1.05, p.y - s * 1.55); ctx.lineTo(p.x + s * 0.3, p.y - s * 0.3);
+      ctx.moveTo(p.x + sway, p.y - s * 2.0); ctx.lineTo(p.x, p.y - s * 0.3);
+      ctx.stroke();
+    }
+    // the crate itself, stencilled
+    ctx.fillStyle = '#b45309';
+    ctx.fillRect(p.x - s * 0.42, p.y - s * 0.42, s * 0.84, s * 0.84);
+    ctx.strokeStyle = '#451a03'; ctx.lineWidth = Math.max(1.2, s * 0.07);
+    ctx.strokeRect(p.x - s * 0.42, p.y - s * 0.42, s * 0.84, s * 0.84);
+    ctx.beginPath();
+    ctx.moveTo(p.x - s * 0.42, p.y - s * 0.42); ctx.lineTo(p.x + s * 0.42, p.y + s * 0.42);
+    ctx.moveTo(p.x + s * 0.42, p.y - s * 0.42); ctx.lineTo(p.x - s * 0.42, p.y + s * 0.42);
+    ctx.stroke();
+    if (s > 15) text(ctx, '✉', p.x, p.y, s * 0.62, '#fff7cc');
+    if (c.landed && c.dist !== null && p.fwd < 4200) {
+      panel(ctx, p.x - 48, p.y - s - 30, 96, 23, 11, 'rgba(20,60,30,.9)', '#4ade80', 1.6);
+      text(ctx, `${Math.round(c.dist)} m · +${fmt(c.pts)}`, p.x, p.y - s - 18.5, 12, '#ffffff');
+    }
+  }
+}
+function drawBarge() {
+  const f = G.flight;
+  if (!f || !f.barge) return;
+  const deck = deckPos(f);
+  const fx = Math.sin(deck.hdg * DEG), fy = Math.cos(deck.hdg * DEG);
+  const rx = fy, ry = -fx;
+  const pt = (along, across, alt) => [deck.x + fx * along + rx * across,
+    deck.y + fy * along + ry * across, alt];
+  const centre = project(deck.x, deck.y, deck.alt);
+  if (!centre || centre.x < -900 || centre.x > W + 900) return;
+  const L = deck.len / 2, Wd = deck.wid / 2;
+  // wake + bow foam
+  const wake = project(deck.x - fx * (L + 260), deck.y - fy * (L + 260), 1);
+  if (wake) {
+    ctx.beginPath();
+    ctx.ellipse(wake.x, wake.y, clamp(wake.scale * 520, 20, 520), clamp(wake.scale * 90, 4, 80), 0, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255,255,255,.34)'; ctx.fill();
+  }
+  // hull sides + deck
+  quad3([pt(-L, -Wd, 4), pt(L, -Wd, 4), pt(L, -Wd, deck.alt), pt(-L, -Wd, deck.alt)], fogMix('#4a241c', centre.fwd));
+  quad3([pt(L, Wd, 4), pt(-L, Wd, 4), pt(-L, Wd, deck.alt), pt(L, Wd, deck.alt)], fogMix('#54281e', centre.fwd));
+  quad3([pt(-L - 60, 0, 2), pt(-L, -Wd, 0), pt(-L, Wd, 0)], fogMix('#7a2e22', centre.fwd)); // stern taper
+  quad3([pt(L, -Wd, 0), pt(L + 90, 0, 4), pt(L, Wd, 0)], fogMix('#8e3b2a', centre.fwd)); // bow taper
+  quad3([pt(-L, -Wd, deck.alt), pt(L, -Wd, deck.alt), pt(L, Wd, deck.alt), pt(-L, Wd, deck.alt)],
+    fogMix('#334155', centre.fwd));
+  // deck edge stripes + threshold bars at the stern (approach end)
+  line3(pt(-L, -Wd + 4, deck.alt + 0.4), pt(L, -Wd + 4, deck.alt + 0.4), '#f8fafc', clamp(centre.scale * 5, 1.4, 6));
+  line3(pt(-L, Wd - 4, deck.alt + 0.4), pt(L, Wd - 4, deck.alt + 0.4), '#f8fafc', clamp(centre.scale * 5, 1.4, 6));
+  for (let i = 0; i < 6; i++) {
+    const across = -Wd + 12 + i * (deck.wid - 24) / 5;
+    quad3([pt(-L + 14, across - 5, deck.alt + 0.4), pt(-L + 64, across - 5, deck.alt + 0.4),
+      pt(-L + 64, across + 5, deck.alt + 0.4), pt(-L + 14, across + 5, deck.alt + 0.4)], '#f8fafc');
+  }
+  // centreline dashes + touchdown box + arrestor wires
+  for (let i = 0; i < 9; i++) {
+    const a0 = -L + 90 + i * 52;
+    quad3([pt(a0, -3, deck.alt + 0.4), pt(a0 + 26, -3, deck.alt + 0.4),
+      pt(a0 + 26, 3, deck.alt + 0.4), pt(a0, 3, deck.alt + 0.4)], '#fde68a');
+  }
+  for (const wire of [-70, -25, 20]) {
+    line3(pt(wire, -Wd + 6, deck.alt + 1.2), pt(wire, Wd - 6, deck.alt + 1.2),
+      '#facc15', clamp(centre.scale * 6, 1.6, 7));
+  }
+  // big deck number
+  const numP = project(...pt(120, 0, deck.alt + 1));
+  if (numP && centre.scale > 0.05) text(ctx, '07', numP.x, numP.y, clamp(centre.scale * 90, 10, 54), 'rgba(248,250,252,.9)');
+  // island tower, mast, blinking beacon (starboard side)
+  const isl = (along, across, alt) => pt(along, across, alt);
+  quad3([isl(150, Wd - 4, deck.alt), isl(230, Wd - 4, deck.alt), isl(230, Wd - 4, deck.alt + 52), isl(150, Wd - 4, deck.alt + 52)], fogMix('#e8dcc0', centre.fwd));
+  quad3([isl(150, Wd - 34, deck.alt + 52), isl(230, Wd - 34, deck.alt + 52), isl(230, Wd - 4, deck.alt + 52), isl(150, Wd - 4, deck.alt + 52)], fogMix('#1e3a5f', centre.fwd));
+  quad3([isl(158, Wd - 5, deck.alt + 34), isl(222, Wd - 5, deck.alt + 34), isl(222, Wd - 5, deck.alt + 48), isl(158, Wd - 5, deck.alt + 48)],
+    darkLevel() > 0.1 ? '#ffe9a3' : '#93c5fd');
+  line3(pt(190, Wd - 18, deck.alt + 52), pt(190, Wd - 18, deck.alt + 104), '#e2e8f0', clamp(centre.scale * 4, 1.2, 4));
+  const beacon = project(...pt(190, Wd - 18, deck.alt + 108));
+  if (beacon && Math.sin(G.time * 3.4) > 0) {
+    ctx.beginPath(); ctx.arc(beacon.x, beacon.y, clamp(centre.scale * 9, 2, 8), 0, Math.PI * 2);
+    ctx.fillStyle = '#4ade80'; ctx.fill();
+  }
+  // deck crew dots + parked crates
+  for (let i = 0; i < 6; i++) {
+    const cp = project(...pt(-40 + i * 38, (i % 2 ? 1 : -1) * (Wd - 16), deck.alt + 5));
+    if (!cp) continue;
+    ctx.beginPath(); ctx.arc(cp.x, cp.y, clamp(centre.scale * 8, 1.6, 7), 0, Math.PI * 2);
+    ctx.fillStyle = i % 2 ? '#fb923c' : '#facc15'; ctx.fill();
+  }
+  // floating approach-light buoys astern
+  for (let i = 1; i <= 6; i++) {
+    const bp = project(...pt(-L - i * 105, 0, 3));
+    if (!bp) continue;
+    const rad = clamp(bp.scale * 7, 1.4, 8);
+    const gl = ctx.createRadialGradient(bp.x, bp.y, 0, bp.x, bp.y, rad * 3.6);
+    gl.addColorStop(0, 'rgba(255,214,120,.95)'); gl.addColorStop(1, 'rgba(255,214,120,0)');
+    ctx.fillStyle = gl;
+    ctx.beginPath(); ctx.arc(bp.x, bp.y, rad * 3.6, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(bp.x, bp.y, rad * 0.55, 0, Math.PI * 2);
+    ctx.fillStyle = '#fffbe8'; ctx.fill();
+  }
+  if (centre.fwd < 6500) {
+    const spd = Math.hypot(deck.vx, deck.vy) * 1.944;
+    panel(ctx, centre.x - 128, centre.y - clamp(centre.scale * 210, 30, 190) - 36, 256, 29, 14,
+      'rgba(8,47,73,.92)', '#38bdf8', 1.9);
+    text(ctx, `⚓ MV POSTBARGE · deck ${spd.toFixed(0)} kt east`, centre.x,
+      centre.y - clamp(centre.scale * 210, 30, 190) - 21.5, 13.5, '#ffffff');
+  }
+}
+
 function drawStormCells() {
   const cells = [...G.stormCells]
     .map((cell) => ({ cell, p: project(cell.x, cell.y, 950) }))
@@ -2132,6 +2617,22 @@ function drawMinimap(x, y, w, h) {
     ctx.strokeStyle = '#fda4af'; ctx.lineWidth = 2.4; ctx.stroke();
     text(ctx, '🛟', x, y, 13, '#ffffff');
   }
+  if (f?.drop && f.objective === 'drop') {
+    const x = mx(f.drop.x), y = my(f.drop.y);
+    ctx.beginPath(); ctx.arc(x, y, 8, 0, Math.PI * 2);
+    ctx.strokeStyle = '#4ade80'; ctx.lineWidth = 2.2; ctx.stroke();
+    ctx.beginPath(); ctx.arc(x, y, 3, 0, Math.PI * 2); ctx.fillStyle = '#dc2626'; ctx.fill();
+    text(ctx, '📦', x + 13, y - 9, 11, '#ffffff');
+  }
+  if (f?.barge) {
+    const deck = deckPos(f);
+    const x = mx(deck.x), y = my(deck.y);
+    ctx.save(); ctx.translate(x, y); ctx.rotate(deck.hdg * DEG);
+    ctx.fillStyle = '#38bdf8'; ctx.fillRect(-3.4, -11, 6.8, 22);
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.3; ctx.strokeRect(-3.4, -11, 6.8, 22);
+    ctx.restore();
+    text(ctx, '⚓', x + 14, y - 9, 11, '#ffffff');
+  }
   for (const tp of G.traffic) {
     const pos = trafficPos(tp, G.time);
     ctx.beginPath(); ctx.arc(mx(pos.x), my(pos.y), 3.4, 0, Math.PI * 2);
@@ -2215,18 +2716,25 @@ function drawHUD() {
   const legName = f.mode === 'campaign' ? LEGS[f.legIndex].name
     : f.mode === 'daily' ? 'The Daily Run' : f.mode === 'contract' ? 'Cargo Contract'
     : f.mode === 'rescue' ? '🛟 Winch Rescue'
+    : f.mode === 'gates' ? '🏁 Gate Run' : f.mode === 'drop' ? '📦 Cargo Drop'
+    : f.mode === 'barge' ? '⚓ Barge Deck'
     : f.mode === 'airshow' ? 'Airshow Formation' : f.mode === 'trial' ? 'Time Trial' : 'Free Flight';
   text(ctx, `✉ ${legName}`, 32, 32, 16, '#fde68a', 'left');
   const clockMin = (f.clock0 + f.elapsed / 6) % (24 * 60);
   const clock = `${String(Math.floor(clockMin / 60)).padStart(2, '0')}:${String(Math.floor(clockMin % 60)).padStart(2, '0')}`;
   text(ctx, f.mode === 'rescue'
     ? `${f.rescue.boat} → ${dest.name} · ${G.weather.name} · ${clock} · ¤${fmt(save.coins)}`
+    : f.mode === 'barge' ? `South lane → MV Postbarge deck · ${G.weather.name} · ${clock} · ¤${fmt(save.coins)}`
+    : f.mode === 'drop' ? `${f.drop.name} → ${dest.name} · ${G.weather.name} · ${clock} · ¤${fmt(save.coins)}`
     : `${STRIPS[f.from].name} → ${dest.name} · ${G.weather.name} · ${clock} · ¤${fmt(save.coins)}`,
     32, 54, 11.5, '#bfdbfe', 'left', 700);
   let obj = '';
   if (f.objective === 'rescue') obj = 'Winch her aboard — slow & low over the boat';
+  else if (f.objective === 'drop') obj = `Drop ${f.drop.cratesLeft} crate${f.drop.cratesLeft === 1 ? '' : 's'} on the bullseye — X to release`;
   else if (f.objective === 'takeoff') obj = 'Take off: Shift = throttle, Up = rotate';
+  else if (f.objective === 'ring' && f.gates) obj = `Gate ${Math.min(f.ringIdx + 1, f.rings.length)} of ${f.rings.length} — between the pylons, low & fast`;
   else if (f.objective === 'ring') obj = `Ring ${Math.min(f.ringIdx + 1, f.rings.length)} of ${f.rings.length} — thread the gold ring`;
+  else if (f.mode === 'barge') obj = 'Trap on the moving deck — aim for the gold wires';
   else obj = `Land at ${dest.name} — approach lights + PAPI`;
   text(ctx, obj, 32, 76, 12.5, '#ffffff', 'left', 700);
   // ring pips
@@ -2275,6 +2783,40 @@ function drawHUD() {
     text(ctx, `Ghost ${gd > 1000 ? (gd / 1000).toFixed(1) + ' km' : Math.round(gd) + ' m'} away · par ${Math.floor(f.par / 60)}:${String(f.par % 60).padStart(2, '0')}${save.bestTrial ? ` · best ${Math.floor(save.bestTrial / 60)}:${String(save.bestTrial % 60).padStart(2, '0')}` : ''}`,
       32, 165, 12, '#e0f2fe', 'left', 700);
     void ahead;
+  } else if (f.gates) {
+    const split = f.gateSplit;
+    panel(ctx, 16, 124, 318, 62, 14, 'rgba(60,32,4,.9)', 'rgba(250,204,21,.9)', 1.9);
+    text(ctx, `🏁 Gate ${Math.min(f.ringIdx + 1, f.rings.length)}/${f.rings.length} · ${f.ringsHit} clean`, 32, 144, 14.5, '#fde68a', 'left');
+    text(ctx, split === null ? 'Split timer armed — beat par pace at every pylon'
+      : `Last split ${split <= 0 ? '−' : '+'}${Math.abs(split).toFixed(1)}s vs par${split <= 0 ? ' · ahead!' : ' · chase it!'}`,
+      32, 165, 12, split !== null && split <= 0 ? '#4ade80' : '#fef3c7', 'left', 700);
+    const pace = clamp(f.elapsed / Math.max(1, f.par), 0, 1);
+    panel(ctx, 238, 132, 84, 24, 12, split !== null && split <= 0 ? 'rgba(20,83,45,.92)' : 'rgba(127,29,29,.9)', null);
+    text(ctx, `${Math.round(pace * 100)}% of par`, 280, 144, 11, '#ffffff');
+  } else if (f.drop) {
+    const d = f.drop;
+    const pred = f.objective === 'drop' && d.cratesLeft > 0 ? predictDrop(f) : null;
+    panel(ctx, 16, 124, 318, 66, 14, 'rgba(16,52,28,.92)', 'rgba(74,222,128,.9)', 1.9);
+    text(ctx, `📦 Crates ${'▣'.repeat(d.cratesLeft)}${'▢'.repeat(3 - d.cratesLeft)} · landed ${d.landed}/3`, 32, 143, 14.5, '#bbf7d0', 'left');
+    text(ctx, d.best !== null ? `Best crate ${Math.round(d.best)} m · drop score ${fmt(d.score)}`
+      : 'Line the sight ✕ onto the bullseye, then X', 32, 163, 12, '#dcfce7', 'left', 700);
+    if (pred) {
+      const good = pred.dist < 150;
+      panel(ctx, 226, 132, 96, 26, 13, good ? 'rgba(20,83,45,.95)' : 'rgba(80,40,8,.92)', null);
+      text(ctx, good ? `DROP! ${Math.round(pred.dist)} m` : `sight ${Math.round(pred.dist)} m`, 274, 145, 11.5, '#ffffff');
+    }
+  } else if (f.barge) {
+    const deck = deckPos(f);
+    const dist = Math.hypot(f.x - deck.x, f.y - deck.y);
+    const spd = Math.hypot(deck.vx, deck.vy) * 1.944;
+    const align = Math.round(Math.min(Math.abs(angDiff(f.hdg, deck.hdg)), Math.abs(angDiff(f.hdg, deck.hdg + 180))));
+    panel(ctx, 16, 124, 318, 66, 14, 'rgba(8,47,73,.92)', 'rgba(56,189,248,.9)', 1.9);
+    text(ctx, `⚓ MV Postbarge · ${dist > 1000 ? (dist / 1000).toFixed(1) + ' km' : Math.round(dist) + ' m'}`, 32, 143, 14.5, '#bae6fd', 'left');
+    text(ctx, f.objective === 'land'
+      ? `Deck ${spd.toFixed(0)} kt east · alignment ${align}° · wires at −70/−25/+20 m`
+      : `Deck steaming ${spd.toFixed(0)} kt east · finish the rings, then trap`, 32, 163, 11.5, '#e0f2fe', 'left', 700);
+    panel(ctx, 244, 132, 78, 26, 13, f.objective === 'land' ? 'rgba(20,83,45,.92)' : 'rgba(30,50,90,.9)', null);
+    text(ctx, f.objective === 'land' ? 'DECK OPEN' : 'RINGS FIRST', 283, 145, 10.5, '#ffffff');
   } else if (f.airshow) {
     panel(ctx, 16, 124, 318, 62, 14, 'rgba(60,16,36,.88)', 'rgba(253,164,175,.85)', 1.8);
     text(ctx, '✈ Formation: Kestrel-5 + Brine-4', 32, 144, 14.5, '#fda4af', 'left');
@@ -2299,7 +2841,7 @@ function drawHUD() {
     panel(ctx, W / 2 - 240, 224, Math.max(10, 480 * clamp(f.choice.t / 14, 0, 1)), 4, 2, '#38bdf8', null);
   }
   // best-landing ghost delta on final approach
-  if (f.objective === 'land' && save.bestLanding?.trace?.length > 3) {
+  if (f.objective === 'land' && f.mode !== 'barge' && save.bestLanding?.trace?.length > 3) {
     const ends = runwayEnds(dest);
     const distThr = Math.hypot(f.x - ends.a.x, f.y - ends.a.y);
     let ghostAlt = null, bestD = 1e9;
@@ -2339,8 +2881,14 @@ function drawHUD() {
   let tx, ty, talt, tlabel;
   if (f.objective === 'rescue' && f.rescue) {
     tx = f.rescue.x; ty = f.rescue.y; talt = 120; tlabel = `🛟 ${f.rescue.boat}`;
+  } else if (f.objective === 'drop' && f.drop) {
+    tx = f.drop.x; ty = f.drop.y; talt = f.drop.ground + 200; tlabel = '📦 Drop zone';
   } else if (f.objective === 'ring' && f.ringIdx < f.rings.length) {
-    const r = f.rings[f.ringIdx]; tx = r.x; ty = r.y; talt = r.alt; tlabel = `Ring ${f.ringIdx + 1}`;
+    const r = f.rings[f.ringIdx]; tx = r.x; ty = r.y; talt = r.alt;
+    tlabel = f.gates ? `Gate ${f.ringIdx + 1}` : `Ring ${f.ringIdx + 1}`;
+  } else if (f.mode === 'barge' && f.barge) {
+    const deck = deckPos(f);
+    tx = deck.x; ty = deck.y; talt = deck.alt; tlabel = '⚓ Postbarge';
   } else { tx = dest.x; ty = dest.y; talt = dest.elev; tlabel = dest.name; }
   const tDist = Math.hypot(tx - f.x, ty - f.y);
   const tBrg = Math.atan2(tx - f.x, ty - f.y) / DEG;
@@ -2353,7 +2901,7 @@ function drawHUD() {
   text(ctx, `${tlabel} · ${tDist > 1000 ? (tDist / 1000).toFixed(1) + ' km' : Math.round(tDist) + ' m'} · ${dalt >= 0 ? '▲' : '▼'}${Math.abs(dalt)} m`,
     W / 2 + 16, 129, 14, '#ffffff');
   // glide-slope diamond on final
-  if (f.objective === 'land' && tDist < 4200) {
+  if (f.objective === 'land' && f.mode !== 'barge' && tDist < 4200) {
     const ends = runwayEnds(dest);
     const distToThr = Math.hypot(f.x - ends.a.x, f.y - ends.a.y);
     const ideal = dest.elev + Math.tan(3.2 * DEG) * distToThr;
@@ -2435,7 +2983,9 @@ function renderWorld(px, py, alt, hdg, pitch, roll, propAngle, planeScale = 1, d
   drawTownGlow();
   drawObjects(px, py);
   drawRescue();
-  drawRings();
+  drawBarge();
+  drawDrop();
+  if (G.flight?.gates) drawGates(); else drawRings();
   drawTraffic(px, py);
   drawStormCells();
   drawClouds(px, py);
@@ -2638,6 +3188,13 @@ function drawTitle(dt) {
     { bg: 'rgba(8,90,110,.92)', bgHover: '#0e7490', stroke: '#a5f3fc', size: 15 });
   button(472, 646, 132, 50, '🛟 RESCUE', () => startRescue(),
     { bg: 'rgba(140,20,50,.95)', bgHover: '#be123c', stroke: '#fda4af', size: 15 });
+  // v4 modes row
+  button(700, 584, 172, 50, '🏁 GATE RUN', () => startGates(),
+    { bg: 'rgba(146,64,14,.95)', bgHover: '#b45309', stroke: '#fde68a', size: 15 });
+  button(882, 584, 172, 50, '📦 CARGO DROP', () => startDrop(),
+    { bg: 'rgba(20,90,50,.95)', bgHover: '#15803d', stroke: '#4ade80', size: 15 });
+  button(1064, 584, 172, 50, '⚓ BARGE DECK', () => startBarge(),
+    { bg: 'rgba(8,80,110,.95)', bgHover: '#0369a1', stroke: '#38bdf8', size: 15 });
   // controls strip
   panel(ctx, 700, 646, 536, 52, 14, 'rgba(8,20,38,.82)', 'rgba(147,197,253,.55)', 1.6);
   text(ctx, 'A/D or arrow keys roll · W/S pitch · Shift/Ctrl throttle · F flaps · C camera', 968, 664, 13, '#e2e8f0');
@@ -2883,7 +3440,7 @@ function drawHelp() {
   text(ctx, '✈  HOW TO FLY THE STORMPOST', 640, 86, 30, '#fde68a');
   const lines = [
     ['The job', 'Take off, thread every gold ring in order (the arrow + minimap point the way), then land at the destination strip. Score comes from ring accuracy and chains, a gentle touchdown, time under par and fuel to spare.'],
-    ['Controls', 'Arrow keys or A / D — roll (bank to turn)      W / S or Up / Down — pitch (Up climbs)\nShift / Ctrl (or R / V, mouse wheel, 0–9) — throttle      F — flaps (slow, floaty landings)\nB or Space — brakes on the ground      C — chase / cockpit camera      T — mouse steering on/off\nP / Esc — pause      H — this help      M — mute'],
+    ['Controls', 'Arrow keys or A / D — roll (bank to turn)      W / S or Up / Down — pitch (Up climbs)\nShift / Ctrl (or R / V, mouse wheel, 0–9) — throttle      F — flaps (slow, floaty landings)\nB or Space — brakes on the ground      C — chase / cockpit camera      X / click — drop crate (Cargo Drop)\nP / Esc — pause      H — this help      M — mute'],
     ['Takeoff', 'Full throttle (Shift), let her roll past ~85 kt, then ease Up to rotate. Climb away and chase ring 1.'],
     ['Landing', 'Slow to ~95 kt, flaps down (F), line up with the approach lights. Keep the GLIDE diamond centred and the PAPI lights two-white-two-red. Flare just above the runway: a sink under 1.2 m/s is a "butter" landing. Too fast, too steep or sideways bends the airframe — or worse.'],
     ['Weather & wind', 'Dusk and aurora legs light the towns and runways; storms bring rain, gusts and turbulence. The wind readout and windsock tell you the crosswind — crab into it on final.'],
@@ -2891,7 +3448,7 @@ function drawHelp() {
     ['Progression', 'Deliver legs to unlock the next, earn up to 3 stars each (deliver · most rings · smooth landing) and unlock liveries at 3 / 7 / 12 / 16 stars. The Daily Run is seeded by date; Free Flight is an air-start sandbox with a graded landing.'],
     ['Contracts & hangar', 'The Contracts & Hangar office lists five cargo jobs a day (fragile / urgent / heavy pay more) paid in postmarks ¤. Spend them on engine, wing, tank and airframe upgrades; your pilot logbook lives there too.'],
     ['Traffic, storms & emergencies', 'Other mail planes work the isles — pass close for a near-miss bonus, and listen to the radio ticker. Purple storm cells on the minimap mean downdrafts and lightning: ride through for +300. When an emergency card flashes (sputter, birds, gust front, compass), press E within 5 seconds to run the checklist.'],
-    ['Airshow & Time Trial', 'Airshow puts two smoke-trailing wingmen on your shoulders. Time Trial races a translucent par ghost along the route — beat her to the strip.'],
+    ['Modes beyond the post', 'Airshow: two smoke-trailing wingmen. Time Trial: race the par ghost. 🏁 Gate Run: 10 low pylons at noon with a split timer vs par. 📦 Cargo Drop: 3 parachute crates onto a bullseye field — the ✕ sight predicts impact, X releases. ⚓ Barge Deck: trap on the moving MV Postbarge, wires and all.'],
     ['Winch rescue, paint & Mara', '🛟 RESCUE: fly slow (under 101 kt) and low (42–215 m) over the distressed boat until the winch meter fills, then ring-run home and land the survivor. The office paint shop repaints body/trim and sells wing decals. Co-pilot Mara may offer a shortcut-or-safe choice mid-flight — answer with keys 1 / 2. The season chart plots fronts, contracts, traffic and today\'s SOS.'],
   ];
   G.banners = [];
@@ -2916,11 +3473,11 @@ function drawAchievements() {
   text(ctx, `🏆  STORMPOST TROPHIES  ·  ${save.achievements.length} / ${ACHIEVEMENTS.length}`, 640, 82, 28, '#ddd6fe');
   ACHIEVEMENTS.forEach(([id, name, desc], i) => {
     const col = i % 4, row = Math.floor(i / 4);
-    const x = 168 + col * 240, y = 110 + row * 60;
+    const x = 168 + col * 240, y = 104 + row * 55;
     const got = save.achievements.includes(id);
-    panel(ctx, x, y, 228, 52, 13, got ? 'rgba(80,60,10,.9)' : 'rgba(30,41,59,.85)',
+    panel(ctx, x, y, 228, 49, 13, got ? 'rgba(80,60,10,.9)' : 'rgba(30,41,59,.85)',
       got ? '#facc15' : 'rgba(100,116,139,.55)', 1.8);
-    text(ctx, got ? '★' : '☆', x + 24, y + 26, 23, got ? '#facc15' : '#64748b');
+    text(ctx, got ? '★' : '☆', x + 24, y + 24, 23, got ? '#facc15' : '#64748b');
     text(ctx, name, x + 48, y + 17, 13.5, got ? '#ffffff' : '#94a3b8', 'left');
     wrap(ctx, desc, x + 48, y + 34, 170, 10, got ? '#fde68a' : '#64748b', 12, 700, 'left');
   });
@@ -2950,6 +3507,9 @@ function restartFlight() {
   else if (f.mode === 'airshow') startAirshow(G.weatherKey === 'aurora' ? 'aurora' : 'dusk');
   else if (f.mode === 'trial') startTrial();
   else if (f.mode === 'rescue') startRescue();
+  else if (f.mode === 'gates') startGates();
+  else if (f.mode === 'drop') startDrop();
+  else if (f.mode === 'barge') startBarge();
   else startFree();
 }
 function drawResults(dt) {
@@ -2958,7 +3518,11 @@ function drawResults(dt) {
   else titleBackdrop(dt);
   ctx.fillStyle = 'rgba(4,10,24,.45)'; ctx.fillRect(0, 0, W, H);
   panel(ctx, 300, 36, 680, 648, 26, 'rgba(8,20,38,.94)', r.delivered ? 'rgba(74,222,128,.85)' : 'rgba(248,113,113,.8)', 2.8);
-  text(ctx, r.delivered && r.mode === 'rescue' ? '🛟  SURVIVOR DELIVERED!' : r.delivered ? '✉  SATCHEL DELIVERED!' : r.reason === 'Hard impact' || r.reason === 'Ditched in the sea' || r.reason === 'Airframe written off' ? 'CRASHED' : '✉  POST NOT DELIVERED',
+  text(ctx, r.delivered && r.mode === 'rescue' ? '🛟  SURVIVOR DELIVERED!'
+    : r.delivered && r.mode === 'barge' ? '⚓  DECK LANDING!'
+    : r.delivered && r.mode === 'drop' ? '📦  CARGO DELIVERED!'
+    : r.delivered && r.mode === 'gates' ? '🏁  GATE RUN COMPLETE!'
+    : r.delivered ? '✉  SATCHEL DELIVERED!' : r.reason === 'Hard impact' || r.reason === 'Ditched in the sea' || r.reason === 'Airframe written off' ? 'CRASHED' : '✉  POST NOT DELIVERED',
     640, 84, 34, r.delivered ? '#4ade80' : '#fca5a5');
   text(ctx, `${STRIPS[r.from].name} → ${STRIPS[r.to].name} · ${r.reason}`, 640, 118, 15, '#bfdbfe', 'center', 700);
   // grade medallion
@@ -2975,6 +3539,8 @@ function drawResults(dt) {
       640, 222, 15, r.newUnlock ? '#4ade80' : '#bfdbfe', 'center', 700);
   } else {
     text(ctx, r.mode === 'daily' ? 'Daily Run' : r.mode === 'rescue' ? '🛟 Winch Rescue'
+      : r.mode === 'gates' ? '🏁 Gate Run' : r.mode === 'drop' ? '📦 Cargo Drop'
+      : r.mode === 'barge' ? '⚓ Barge Deck'
       : r.mode === 'contract' ? 'Cargo Contract' : r.mode === 'airshow' ? 'Airshow Formation'
       : r.mode === 'trial' ? 'Time Trial' : 'Free Flight', 640, 190, 24, '#a5f3fc');
   }
@@ -2982,7 +3548,10 @@ function drawResults(dt) {
   text(ctx, 'TOTAL SCORE', 828, 228, 12, '#94a3b8');
   const mm = Math.floor(r.elapsed / 60), ss = Math.floor(r.elapsed % 60);
   const rows = [
-    [`◎ Rings threaded  ${r.ringsHit}/${r.ringsTotal}  (best chain ×${r.bestCombo})`, fmt(r.ringScore)],
+    [r.mode === 'drop' ? `📦 Crates landed  ${r.drop?.landed ?? 0}/3 · best ${r.drop?.best != null ? Math.round(r.drop.best) + ' m' : '—'}`
+      : r.mode === 'gates' ? `🏁 Gates threaded  ${r.ringsHit}/${r.ringsTotal}  (best chain ×${r.bestCombo})`
+      : `◎ Rings threaded  ${r.ringsHit}/${r.ringsTotal}  (best chain ×${r.bestCombo})`,
+      fmt(r.mode === 'drop' ? (r.drop?.score || 0) : r.ringScore)],
     [`Landing ${r.touchdown ? `· sink ${r.touchdown.sink.toFixed(1)} m/s · ${Math.round(r.touchdown.speed * 1.944)} kt${r.touchdown.onRunway ? '' : ' · off-runway'}` : ''}`, fmt(r.landingScore)],
     ['Time bonus', `+${fmt(r.timeBonus)}`],
     ['Fuel to spare', `+${fmt(r.fuelBonus)}`],
@@ -3082,6 +3651,7 @@ canvas.addEventListener('mousedown', (e) => {
   G.mouse.x = p.x; G.mouse.y = p.y; G.mouse.down = true;
   const b = [...G.buttons].reverse().find((btn) => p.x >= btn.x && p.x <= btn.x + btn.w && p.y >= btn.y && p.y <= btn.y + btn.h);
   if (b) { audio.click(); b.action(); }
+  else if (G.screen === 'flight' && G.flight?.mode === 'drop') dropCrate();
 });
 window.addEventListener('mouseup', () => { G.mouse.down = false; });
 canvas.addEventListener('wheel', (e) => {
@@ -3115,6 +3685,7 @@ window.addEventListener('keydown', (e) => {
     if (e.code === 'KeyC') { f.camera = f.camera === 'chase' ? 'cockpit' : 'chase'; toast(f.camera === 'cockpit' ? 'Cockpit view' : 'Chase view', '#bfdbfe'); }
     if (e.code === 'KeyF') { f.flaps = !f.flaps; toast(f.flaps ? 'Flaps down' : 'Flaps up', '#bfdbfe'); audio.click(); }
     if (e.code === 'KeyE') handleEvent();
+    if (e.code === 'KeyX') dropCrate();
     if (f.choice && (e.code === 'Digit1' || e.code === 'Digit2')) answerChoice(Number(e.code.slice(5)));
     else if (/^Digit[0-9]$/.test(e.code)) f.throttle = Number(e.code.slice(5)) / 9;
   }
@@ -3136,33 +3707,28 @@ function stageShot(name) {
       alt: f.alt + altOff, hdg: f.hdg };
   };
   if (name === 'cover') {
-    // richest frame: dusk winch rescue over the water — survivor rising on the
-    // cable, gold ring + lit Brinewick beyond, storm cell left, traffic right
-    save.coins = 486; save.upgrades = { engine: 2, wing: 1, tank: 1, armor: 1 };
-    save.paint = { body: '#5b3a9e', trim: '#facc15', decal: 1 };
-    save.decalsOwned = [0, 1]; save.rescues = 2;
-    startRescue('dusk');
+    // bright noon cover: banked into Gate 4 of the pylon slalom — striped
+    // gates ahead and behind, coast + Brinewick beyond, split timer on HUD
+    save.coins = 612; save.upgrades = { engine: 2, wing: 1, tank: 1, armor: 1 };
+    save.paint = { body: '#c63b2e', trim: '#facc15', decal: 2 };
+    save.decalsOwned = [0, 2]; save.gateBest = 9;
+    startGates();
     const f = G.flight;
-    f.from = 1; f.to = 1;
-    f.hdg = 48; f.x = -3350; f.y = -2550; f.alt = 168;
-    f.roll = -0.16; f.pitch = 0.02; f.speed = 44; f.throttle = 0.44; f.flaps = true;
-    f.score = 1840; f.elapsed = 132; f.objective = 'rescue';
-    const fx = Math.sin(f.hdg * DEG), fy = Math.cos(f.hdg * DEG);
-    f.rescue = { boat: 'FV Petrel', who: 'skipper Mara Venn', name: 'Brinewick Quay',
-      harbor: 1, strip: 1, x: f.x + fx * 520 + fy * 210, y: f.y + fy * 520 - fx * 210,
-      progress: 0.45, aboard: false, lowOk: true, slowOk: true, overOk: true };
-    f.rings = makeRings({ x: f.rescue.x, y: f.rescue.y }, STRIPS[1], 5, 777);
-    f.ringIdx = 0; f.ringsHit = 0; f.combo = 0;
-    f.windNow = { dir: 235, speed: 7 };
-    G.sunDrop = 0.45;
-    G.stormCells = [
-      { x: f.x + fx * 3000 - fy * 1650, y: f.y + fy * 3000 + fx * 1650, r: 1050, drift: 1, flash: 0.4, inside: 0, announced: true },
-    ];
-    pinTraffic(0, f, 1050, 560, 70);
-    pinTraffic(1, f, 2300, 1350, 210);
+    for (let i = 0; i < 3; i++) f.rings[i].done = true;
+    f.ringIdx = 3; f.ringsHit = 3; f.combo = 3; f.bestCombo = 3;
+    const r = f.rings[3];
+    f.x = r.x - Math.sin(r.hdg * DEG) * 640;
+    f.y = r.y - Math.cos(r.hdg * DEG) * 640;
+    f.alt = r.alt + 8; f.hdg = r.hdg; f.roll = 0.34; f.pitch = 0.02;
+    f.speed = 79; f.throttle = 0.88; f.flaps = false;
+    f.score = 3260; f.elapsed = 44; f.gateSplit = -2.4; f.gateLastAt = 41;
+    f.windNow = { dir: 235, speed: 4 };
+    G.sunDrop = 0; G.stormCells = [];
+    pinTraffic(0, f, 1700, 600, 130);
+    pinTraffic(1, f, 2800, -1150, 240);
     G.radio = [
-      { msg: 'Mara: winch turning — hold her slow and low, VK-7.', t: 1 },
-      { msg: 'FV Petrel: we see you! Nearly there!', t: 0.4 },
+      { msg: 'Race control: split is green, VK-7 — two seconds up!', t: 0.7 },
+      { msg: 'Mara: gate 4, keep her low through the pylons.', t: 0.2 },
     ];
   } else if (name === 'approach') {
     startLeg(0, true);
@@ -3211,16 +3777,66 @@ function stageShot(name) {
           vx: 0, vy: 34, t: 0.25 + i * 0.022, life: 1.3, r: 4 + i * 0.22, color: cols[ci], kind: 'puff' });
       });
     }
+  } else if (name === 'drop') {
+    save.coins = 612; save.paint = { body: '#c63b2e', trim: '#facc15', decal: 2 };
+    save.decalsOwned = [0, 2]; save.bestDrop = 84;
+    startDrop('dawn');
+    const f = G.flight, d = f.drop;
+    // on the run-in, one crate already under canopy, sight near the bullseye
+    const brg = 100 * DEG;
+    f.x = d.x - Math.sin(brg) * 660 + Math.cos(brg) * 150;
+    f.y = d.y - Math.cos(brg) * 660 - Math.sin(brg) * 150;
+    f.hdg = 100; f.alt = d.ground + 252; f.roll = -0.14; f.pitch = 0.0;
+    f.speed = 52; f.throttle = 0.58; f.flaps = true;
+    f.score = 1840; f.elapsed = 72; f.windNow = { dir: 250, speed: 5 };
+    d.cratesLeft = 1; d.landed = 1; d.best = 84; d.score = 1000;
+    f.crates = [
+      { x: d.x - Math.sin(brg) * 380 - Math.cos(brg) * 130,
+        y: d.y - Math.cos(brg) * 380 + Math.sin(brg) * 130,
+        alt: d.ground + 150, vx: 18, vy: 3, vs: -18, t: 4.2, landed: false, dist: null, pts: 0 },
+      { x: d.x + 58, y: d.y - 61, alt: d.ground + 2, vx: 0, vy: 0, vs: 0, t: 19,
+        landed: true, dist: 84, pts: 1000 },
+    ];
+    G.sunDrop = 0; G.stormCells = [];
+    pinTraffic(2, f, 2100, 950, 180);
+    G.radio = [
+      { msg: 'Ground crew: first crate 84 metres out — grand!', t: 0.8 },
+      { msg: 'Mara: sight ✕ is walking in — hold her steady…', t: 0.2 },
+    ];
+  } else if (name === 'barge') {
+    save.coins = 612; save.paint = { body: '#c63b2e', trim: '#facc15', decal: 2 };
+    save.decalsOwned = [0, 2]; save.deckLandings = 2;
+    startBarge('dusk');
+    const f = G.flight;
+    f.rings.forEach((r) => { r.done = true; });
+    f.ringIdx = f.rings.length; f.ringsHit = f.rings.length; f.bestCombo = 4;
+    f.objective = 'land'; f.elapsed = 168; f.score = 3980;
+    const deck = deckPos(f);
+    const fx = Math.sin(deck.hdg * DEG), fy = Math.cos(deck.hdg * DEG);
+    f.x = deck.x - fx * 640 + fy * 24;
+    f.y = deck.y - fy * 640 - fx * 24;
+    f.alt = deck.alt + 54; f.hdg = deck.hdg + 2; f.roll = 0.07; f.pitch = -0.04;
+    f.speed = 46; f.throttle = 0.38; f.flaps = true; f.vspeed = -2.4;
+    f.windNow = { dir: 270, speed: 6 };
+    G.sunDrop = 0.3; G.stormCells = [];
+    pinTraffic(4, f, 2400, -1050, 210);
+    G.radio = [
+      { msg: 'Deck officer: Postbarge deck is open, wind over deck steady.', t: 0.7 },
+      { msg: 'Mara: wires, wires — aim for the gold wires.', t: 0.2 },
+    ];
   } else if (name === 'office') {
     save.coins = 486; save.deliveries = 14; save.ringsTotal = 87; save.contractsDone = 6;
     save.earnedTotal = 1240; save.nearMisses = 3; save.eventsHandled = 4; save.bestTrial = 228;
     save.upgrades = { engine: 2, wing: 2, tank: 1, armor: 1 };
     save.stars = { 0: 3, 1: 3, 2: 2, 3: 2 }; save.unlocked = 5;
-    save.achievements = ACHIEVEMENTS.slice(0, 17).map((a) => a[0]);
-    save.paint = { body: '#5b3a9e', trim: '#facc15', decal: 1 };
-    save.decalsOwned = [0, 1, 4]; save.rescues = 3;
+    save.achievements = ACHIEVEMENTS.slice(0, 20).map((a) => a[0]);
+    save.deckLandings = 2; save.bestDrop = 84; save.gateBest = 9;
+    save.paint = { body: '#c63b2e', trim: '#facc15', decal: 2 };
+    save.decalsOwned = [0, 2, 4]; save.rescues = 3;
     save.log = [
-      { date: '2026-12-20', route: 'Brinewick → Brinewick', what: '🛟 Rescue FV Petrel', grade: 'S', score: 8120, pay: 290 },
+      { date: '2026-12-20', route: 'Brinewick → Brinewick', what: '⚓ Barge deck trap', grade: 'S', score: 8340, pay: 365 },
+      { date: '2026-12-20', route: 'Gullhaven → Brinewick', what: '🏁 Gate Run 9/10', grade: 'A', score: 7210, pay: 212 },
+      { date: '2026-12-19', route: 'Tallowmere → Tallowmere', what: '📦 Cargo Drop · 84 m', grade: 'S', score: 6980, pay: 235 },
       { date: '2026-12-19', route: 'Tallowmere → Cinderford', what: '🧪 Vaccine crates', grade: 'S', score: 8610, pay: 265 },
       { date: '2026-12-18', route: 'Cinderford → Aurorafell', what: '✉ Aurora Mail', grade: 'A', score: 6980, pay: 92 },
       { date: '2026-12-18', route: 'Brinewick → Tallowmere', what: '🍯 Honey jars', grade: 'B', score: 5410, pay: 140 },
@@ -3328,7 +3944,8 @@ window.__game = {
   get buttons() { return G.buttons; },
   get save() { return save; },
   legs: LEGS.length, strips: STRIPS.length, achievements: ACHIEVEMENTS.length,
-  startLeg, startDaily, startFree, startContract, startAirshow, startTrial, startRescue, stageShot,
+  startLeg, startDaily, startFree, startContract, startAirshow, startTrial, startRescue,
+  startGates, startDrop, startBarge, dropCrate, predictDrop, deckPos, stageShot,
   buyUpgrade, buyDecal, setPaint, triggerEvent, handleEvent, triggerChoice, answerChoice, rescueSite,
   get contracts() { return contractBoard; },
   get traffic() { return G.traffic; },
@@ -3344,6 +3961,10 @@ window.__game = {
       airshow: !!f?.airshow, trial: !!f?.trial, upgrades: { ...save.upgrades },
       rescue: f?.rescue ? { boat: f.rescue.boat, progress: f.rescue.progress, aboard: f.rescue.aboard } : null,
       choice: !!f?.choice, rescues: save.rescues, paint: { ...save.paint },
+      gates: !!f?.gates, gateSplit: f?.gateSplit ?? null,
+      drop: f?.drop ? { cratesLeft: f.drop.cratesLeft, landed: f.drop.landed, best: f.drop.best, score: f.drop.score } : null,
+      crates: f?.crates?.length ?? 0,
+      barge: f?.barge ? deckPos(f) : null, deckLandings: save.deckLandings,
       result: G.result ? { delivered: G.result.delivered, total: G.result.total, grade: G.result.grade } : null };
   },
 };
