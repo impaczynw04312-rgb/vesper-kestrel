@@ -171,6 +171,10 @@ export const ACHIEVEMENTS = [
   ['formation', 'Formation Leader', 'Deliver an Airshow flight with your wingmen'],
   ['ghost-beater', 'Ghost Beater', 'Beat the par ghost in a Time Trial'],
   ['fragile', 'Handle With Care', 'Deliver fragile cargo with under 5% airframe damage'],
+  ['rescue', 'Winch Rescue', 'Winch a survivor off a distressed boat and land them safely'],
+  ['rescue-ace', 'Harbour Guardian', 'Complete 3 winch rescues'],
+  ['paint-shop', 'Fresh Paint', 'Repaint the Kestrel in the paint shop'],
+  ['best-landing', 'Ghost of Landings Past', 'Beat your own best-landing ghost score'],
 ];
 
 // Cargo contracts: generated on the office board, paid in postmarks (¤).
@@ -215,6 +219,25 @@ export const RAIL_LOOP = [
 ];
 export const SHIP_LANE = { ax: -5600, ay: -4300, bx: 4600, by: -3900 };
 export const TRAFFIC_CALLSIGNS = ['VK-3 “Gull”', 'Post-9', 'Harbour Air 2', 'Kestrel-5', 'Aurora-7', 'Brine-4'];
+
+// Paint shop: free body/trim colours, decals bought once with postmarks.
+export const PAINT_COLORS = ['#c63b2e', '#14707e', '#5b3a9e', '#d9930d', '#232c4a', '#1d7a3a', '#c2185b', '#e8dcc0'];
+export const DECALS = [
+  { id: 'none', name: 'Plain', icon: '—', cost: 0 },
+  { id: 'stars', name: 'Starfield', icon: '★', cost: 60 },
+  { id: 'stripes', name: 'Racing stripes', icon: '≡', cost: 60 },
+  { id: 'checker', name: 'Checkerboard', icon: '▦', cost: 90 },
+  { id: 'bolt', name: 'Lightning', icon: '⚡', cost: 90 },
+  { id: 'hearts', name: 'Post hearts', icon: '♥', cost: 120 },
+];
+// Distress calls for the winch-rescue mode: a boat in trouble off a harbour,
+// survivor to be landed at that harbour's strip.
+export const RESCUE_CALLS = [
+  { boat: 'FV Petrel', harbor: 0, strip: 0, who: 'skipper Mara Venn' },
+  { boat: 'SY Gullwing', harbor: 1, strip: 1, who: 'a honeymoon couple' },
+  { boat: 'MV Cinder', harbor: 2, strip: 3, who: 'engineer Tom Ash' },
+  { boat: 'FV Storm Lass', harbor: 3, strip: 5, who: 'lighthouse keeper Ivo' },
+];
 
 // Deterministic scatter: houses per town, trees on forested land, boats, balloons.
 export function buildScatter() {
