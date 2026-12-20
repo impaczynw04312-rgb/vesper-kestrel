@@ -105,5 +105,8 @@ export class AudioEngine {
   whoosh() { this.noise(0.55, 0.30, 900, 0, 'bandpass'); }
   winch() { for (let i = 0; i < 7; i++) this.tone(1500 + i * 90, 0.05, 'square', 0.05, i * 0.11); }
   rescue() { [659, 784, 988, 1319].forEach((n, i) => this.tone(n, 0.5, 'triangle', 0.18, i * 0.15)); }
+  gate() { this.whoosh(); this.tone(1175, 0.28, 'triangle', 0.16); this.tone(1568, 0.34, 'sine', 0.14, 0.06); }
+  dropWhistle() { this.tone(1900, 1.1, 'sine', 0.07, 0, -1250); }
+  deck() { this.noise(0.35, 0.3, 220); [659, 880, 1175].forEach((n, i) => this.tone(n, 0.4, 'triangle', 0.16, i * 0.11)); }
   choice() { this.tone(880, 0.12, 'sine', 0.14); this.tone(1175, 0.2, 'sine', 0.14, 0.11); }
 }
