@@ -11,8 +11,12 @@
 // storm, aurora night), mind the stall warning and your fuel, then line up on
 // the approach lights, follow the glide-slope indicator and put her down
 // gently for a landing grade. Six campaign legs with stars and unlockable
-// liveries, a date-seeded Daily Run, free flight, three difficulties, 18
-// achievements, synthesized WebAudio (engine, wind, ring chimes, landing
+// liveries, a date-seeded Daily Run, free flight, contracts and a hangar
+// office with paint shop, winch rescue, airshow formation, time-trial ghost,
+// and three more modes: Gate Run (10 low pylons, split timer vs par), Cargo
+// Drop (3 parachute crates onto a bullseye, predicted-impact sight) and
+// Barge Deck (trap on a moving 560 m post-barge deck with arrestor wires).
+// Three difficulties, 35 achievements, synthesized WebAudio (engine, wind, ring chimes, landing
 // thud), keyboard + mouse steering, pause/help/results screens and a
 // localStorage save. Zero network requests; everything is drawn procedurally
 // on canvas. This entrypoint hands the static game/ folder in: it copies
