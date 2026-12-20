@@ -103,4 +103,7 @@ export class AudioEngine {
   sputter() { for (let i = 0; i < 5; i++) this.noise(0.09, 0.22, 300, i * 0.17); this.tone(90, 0.7, 'sawtooth', 0.14, 0, -40); }
   alarm() { this.tone(740, 0.16, 'square', 0.09); this.tone(554, 0.2, 'square', 0.09, 0.18); }
   whoosh() { this.noise(0.55, 0.30, 900, 0, 'bandpass'); }
+  winch() { for (let i = 0; i < 7; i++) this.tone(1500 + i * 90, 0.05, 'square', 0.05, i * 0.11); }
+  rescue() { [659, 784, 988, 1319].forEach((n, i) => this.tone(n, 0.5, 'triangle', 0.18, i * 0.15)); }
+  choice() { this.tone(880, 0.12, 'sine', 0.14); this.tone(1175, 0.2, 'sine', 0.14, 0.11); }
 }
