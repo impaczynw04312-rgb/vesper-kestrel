@@ -175,6 +175,9 @@ export const ACHIEVEMENTS = [
   ['rescue-ace', 'Harbour Guardian', 'Complete 3 winch rescues'],
   ['paint-shop', 'Fresh Paint', 'Repaint the Kestrel in the paint shop'],
   ['best-landing', 'Ghost of Landings Past', 'Beat your own best-landing ghost score'],
+  ['gate-ace', 'Gate Ace', 'Thread 8 or more pylons in one Gate Run'],
+  ['bullseye-drop', 'Bullseye Drop', 'Land a supply crate within 60 m of the drop target'],
+  ['deck-landing', 'Deck Landing', 'Put her down on the moving post-barge deck'],
 ];
 
 // Cargo contracts: generated on the office board, paid in postmarks (¤).
